@@ -52,12 +52,15 @@ baselines score 27 (`null`), 25 (`recent`) and 65 (`bm25`) on it.
 | memeval `bm25` (no filter, no threshold) | 60 | 46/77 |
 | + eligibility filter + threshold | 78 | 62/77 |
 | + alias field + fuzzy tiers | 93 | 71/77 |
-| **this entry (+ 3 narrow rescues)** | **96** | **74/77** |
+| **this entry (+ numbered-alias discount)** | **99** | **76/77** |
 
-Remaining dev failures are deliberate boundary cases (a lexically
-strong distractor labelled non-evidence; one weak alias-fuzzy match
-below every safe bar). Every further rescue tried traded the point for
-one to three empty cases, so none was kept. Each run takes well under
+Remaining dev failure is a single deliberate boundary case (dev-069,
+1 point: a lexically strong distractor labelled non-evidence). dev-007
+was fixed by the numbered-alias discount (a name token coming only
+from an alias that also names a number, e.g. "chapter 7", earns the
+substring tier instead of the exact-name bonus). Every further rescue
+tried for dev-069 traded the point for one or more empty cases, so
+none was kept. Each run takes well under
 0.1 s per case locally (cap is 0.9 s).
 
 ## Run

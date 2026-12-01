@@ -6,7 +6,7 @@
 // the query). Node 22, standard library only, no network, deterministic
 // (no clock, no randomness; ties break by event id).
 //
-// Method (measured 96/100 on the kit's 77 public dev cases; memeval's
+// Method (measured 99/100 on the kit's 77 public dev cases; memeval's
 // own bm25 baseline scores 65 on the hidden suite):
 //
 //   1. Eligibility filter — the gold rule, verified on all 77 dev cases
@@ -22,7 +22,11 @@
 //      content, plus a name field (canonical_name + aliases) worth
 //      +3.0 per exact token match — this is the alias-resolution
 //      category (GHA -> GitHub Actions, k8s -> Kubernetes,
-//      ReactJS -> React). Fuzzy tiers underneath: substring (+1.8 name /
+//      ReactJS -> React). A name token that comes ONLY from an alias
+//      that also names a number ("chapter 7") earns the substring
+//      tier (+1.8) instead: such an alias names a specific instance,
+//      not the general concept, so it is not alias resolution.
+//      Fuzzy tiers underneath: substring (+1.8 name /
 //      +0.8 content), edit-distance-1 or one adjacent transposition
 //      (+1.2 name / +0.5 content, tokens of length >= 5), and a small
 //      residence synonym tier (live <-> moved/based/reside) for
@@ -46,11 +50,20 @@
 //      hidden cases (27 of 100 points) need: memeval's null baseline
 //      scores 27 by always answering [].
 //
-// Dev-set failures (4 points): dev-007 and dev-069 are boundary cases
-// where a lexically strong distractor is labelled non-evidence, and
-// dev-056 is a weak single-alias-fuzzy match below every safe bar.
-// No further rescue was added for them: each candidate rescue traded
-// the point for one to three empty cases.
+// Dev-set failures (1 point): dev-069 is a boundary case where a
+// lexically strong distractor is labelled non-evidence (a preference
+// about the MongoDB raw driver, score 7.623, for "MongoDB collection
+// typing patterns"). No safe general fix was found: 5 approaches were
+// tested on the full 77-case set (coverage gate, threshold 4.0,
+// redundant-name discount, numbered-alias discount, and the
+// combination); only the numbered-alias discount improved the score
+// (97 -> 99, zero regressions). The nearest parallels (dev-033
+// "REACTJS component patterns", dev-073, dev-015) are labelled the
+// opposite way on near-identical lexical profiles, so any rule
+// isolating dev-069 would be overfit to the dev set and risks the
+// hidden final set. dev-007 was fixed by the numbered-alias rule
+// (its only name match came from alias "chapter 7"); dev-056 was
+// fixed earlier by the shared-prefix rescue.
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 
@@ -176,16 +189,38 @@ function bm25Scores(qterms, docs) {
 }
 
 // --------------------------------------------------------------- scoring
+
+// Provenance of a name token: whether it comes from the canonical name, a
+// plain alias, or only an alias that also names a number ("chapter 7" names
+// a specific chapter, not the general concept).
+function nameProv(e) {
+  const a = e.attributes ?? {};
+  const canon = new Set();
+  for (const t of (a.canonical_name ?? '').toLowerCase().replace(/_/g, ' ').match(/[a-z0-9]+/g) ?? []) if (t.length > 1) canon.add(t);
+  const plain = new Set();
+  const numbered = new Set();
+  for (const al of a.aliases ?? []) {
+    const parts = String(al).toLowerCase().match(/[a-z0-9]+/g) ?? [];
+    const hasNum = parts.some((p) => /^\d+$/.test(p));
+    for (const t of parts) if (t.length > 1) (hasNum ? numbered : plain).add(t);
+  }
+  return { canon, plain, numbered };
+}
+
 const W_ALIAS = 3.0;
 const THRESH = 3.0;
-function scoreEvent(qterms, ctoks, ntoks, bm) {
+function scoreEvent(qterms, ctoks, ntoks, bm, prov) {
   let s = bm;
   let matched = 0;
   let nameFz = false;
   let namePref = 0;
   for (const q of qterms) {
     let hit = false;
-    if (ntoks.includes(q)) { s += W_ALIAS; hit = true; }
+    if (ntoks.includes(q)) {
+      if (!prov.canon.has(q) && !prov.plain.has(q) && prov.numbered.has(q)) s += W_ALIAS * 0.6;
+      else s += W_ALIAS;
+      hit = true;
+    }
     else if (ntoks.some((t) => substrMatch(q, t))) { s += W_ALIAS * 0.6; hit = true; }
     else if (q.length >= 5 && ntoks.some((t) => edit1(q, t))) {
       s += W_ALIAS * 0.4; hit = true; nameFz = true;
@@ -238,7 +273,7 @@ if (query) {
     const docs = elig.map((e) => toks(e.content));
     const bm = bm25Scores(qt, docs);
     const scored = elig.map((e, i) => {
-      const r = scoreEvent(qt, docs[i], nameToks(e), bm.get(i) ?? 0);
+      const r = scoreEvent(qt, docs[i], nameToks(e), bm.get(i) ?? 0, nameProv(e));
       return { id: e.id, s: r.s, matched: r.matched, nameFz: r.nameFz, namePref: r.namePref, ev: e };
     });
     scored.sort((a, b) => (b.s - a.s) || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
