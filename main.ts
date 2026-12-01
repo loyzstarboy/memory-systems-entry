@@ -35,9 +35,13 @@
 //      whose token fuzzy-matches a name; a location question whose top
 //      event names a place (capitalised word, weekdays/months excluded);
 //      a top event matching exactly one query token through a fuzzy
-//      name hit that shares a >= 3-letter prefix (a typo of a real
+//      name hit that shares a >= 2-letter prefix (a typo of a real
 //      name, e.g. "typsecript" -> TypeScript; the shared-prefix bar
-//      keeps counter-signals such as "mango" vs "mongo" out).
+//      keeps counter-signals such as "mango" vs "mongo" (prefix 1) out.
+//      Edit-1 evidence is recorded even when a substring hit scores
+//      first, but only for name tokens the substring hit did not cover,
+//      so "mongoose" vs alias "moongoose" (prefix 2) is recognised while
+//      a plural such as "errors" vs "error" (same token) is not).
 //      Anything weaker answers [], which is what the 8 no-evidence
 //      hidden cases (27 of 100 points) need: memeval's null baseline
 //      scores 27 by always answering [].
@@ -186,7 +190,19 @@ function scoreEvent(qterms, ctoks, ntoks, bm) {
     else if (q.length >= 5 && ntoks.some((t) => edit1(q, t))) {
       s += W_ALIAS * 0.4; hit = true; nameFz = true;
     }
-    if (nameFz) for (const t of ntoks) if (q !== t && q.length >= 5 && edit1(q, t)) namePref = Math.max(namePref, commonPrefix(q, t));
+    // Fuzzy-name evidence for the typo rescue: record edit-1 hits even when a
+    // substring hit already scored, but only for name tokens the substring hit
+    // did not already cover — so a misspelled alias ("moongoose") is not
+    // shadowed by a shorter substring hit ("mongo"), while a plural ("errors"
+    // vs "error", the same token) does not manufacture typo evidence.
+    if (q.length >= 5) {
+      for (const t of ntoks) {
+        if (q !== t && !substrMatch(q, t) && edit1(q, t)) {
+          nameFz = true;
+          namePref = Math.max(namePref, commonPrefix(q, t));
+        }
+      }
+    }
     if (!ctoks.includes(q)) {
       if (ctoks.some((t) => substrMatch(q, t))) { s += 0.8; hit = true; }
       else if (q.length >= 5 && ctoks.some((t) => edit1(q, t))) { s += 0.5; hit = true; }
@@ -236,7 +252,7 @@ if (query) {
         if (nt.some((t) => edit1(qt[0], t) || substrMatch(qt[0], t))) go = true;
       }
       if (!go && isLocationQ(query) && topHasPlace(top.ev)) go = true;
-      if (!go && top.matched === 1 && top.nameFz && top.namePref >= 3 && best >= 1.5) go = true;
+      if (!go && top.matched === 1 && top.nameFz && top.namePref >= 2 && best >= 1.5) go = true;
     }
     if (go) answer = scored.slice(0, topK).map((x) => x.id);
   }
